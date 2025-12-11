@@ -516,6 +516,18 @@ class ChatCompletionRequest(BaseModel):
     custom_logit_processor: Optional[Union[List[Optional[str]], str]] = None
     custom_params: Optional[Dict] = None
 
+    # Soft thinking parameters
+    enable_soft_thinking: bool = False
+    max_topk: Optional[int] = None
+    after_thinking_temperature: Optional[float] = None
+    after_thinking_top_p: Optional[float] = None
+    after_thinking_top_k: Optional[int] = None
+    after_thinking_min_p: Optional[float] = None
+    dirichlet_alpha: Optional[float] = None
+    early_stopping_entropy_threshold: Optional[float] = None
+    early_stopping_length_threshold: Optional[int] = None
+    think_end_str: Optional[str] = None
+
     # For request id
     rid: Optional[Union[List[str], str]] = None
     # Extra key for classifying the request (e.g. cache_salt)
@@ -650,6 +662,28 @@ class ChatCompletionRequest(BaseModel):
             "logit_bias": self.logit_bias,
             "custom_params": self.custom_params,
         }
+
+        # Add soft thinking core parameters
+        sampling_params["enable_soft_thinking"] = self.enable_soft_thinking
+        if self.max_topk is not None:
+            sampling_params["max_topk"] = self.max_topk
+        # Add soft thinking optional parameters only if they are not None
+        if self.after_thinking_temperature is not None:
+            sampling_params["after_thinking_temperature"] = self.after_thinking_temperature
+        if self.after_thinking_top_p is not None:
+            sampling_params["after_thinking_top_p"] = self.after_thinking_top_p
+        if self.after_thinking_top_k is not None:
+            sampling_params["after_thinking_top_k"] = self.after_thinking_top_k
+        if self.after_thinking_min_p is not None:
+            sampling_params["after_thinking_min_p"] = self.after_thinking_min_p
+        if self.dirichlet_alpha is not None:
+            sampling_params["dirichlet_alpha"] = self.dirichlet_alpha
+        if self.early_stopping_entropy_threshold is not None:
+            sampling_params["early_stopping_entropy_threshold"] = self.early_stopping_entropy_threshold
+        if self.early_stopping_length_threshold is not None:
+            sampling_params["early_stopping_length_threshold"] = self.early_stopping_length_threshold
+        if self.think_end_str is not None:
+            sampling_params["think_end_str"] = self.think_end_str
 
         if self.response_format and self.response_format.type == "json_schema":
             sampling_params["json_schema"] = convert_json_schema_to_str(

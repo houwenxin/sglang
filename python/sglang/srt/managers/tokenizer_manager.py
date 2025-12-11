@@ -192,6 +192,14 @@ class TokenizerManager(TokenizerCommunicatorMixin):
         self.crash_dump_folder = server_args.crash_dump_folder
         self.enable_trace = server_args.enable_trace
 
+        # ==========
+        # begin of soft thinking
+        # ==========
+        self.enable_soft_thinking = server_args.enable_soft_thinking
+        # ==========
+        # end of soft thinking
+        # ==========
+
         # Read model args
         self.model_path = server_args.model_path
         self.served_model_name = server_args.served_model_name
@@ -1621,6 +1629,14 @@ class TokenizerManager(TokenizerCommunicatorMixin):
 
             if getattr(recv_obj, "output_hidden_states", None):
                 meta_info["hidden_states"] = recv_obj.output_hidden_states[i]
+
+            if self.enable_soft_thinking:
+                meta_info["output_topk_prob_list"] = (
+                    recv_obj.output_topk_probs_list[i]
+                )
+                meta_info["output_topk_idx_list"] = (
+                    recv_obj.output_topk_indices_list[i]
+                ) 
 
             if isinstance(recv_obj, BatchStrOutput):
                 state.text += recv_obj.output_strs[i]

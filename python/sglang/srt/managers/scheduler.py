@@ -275,6 +275,14 @@ class Scheduler(
         self.enable_hierarchical_cache = server_args.enable_hierarchical_cache
         self.enable_hicache_storage = server_args.hicache_storage_backend is not None
         self.max_recv_per_poll = envs.SGLANG_SCHEDULER_MAX_RECV_PER_POLL.get()
+        # ==========
+        # begin of soft thinking
+        # ==========
+        self.enable_soft_thinking = server_args.enable_soft_thinking
+        self.max_topk = server_args.max_topk
+        # ==========
+        # end of soft thinking
+        # ==========
 
         # Distributed rank info
         self.attn_tp_rank, self.attn_tp_size, self.attn_dp_rank = (
@@ -1319,6 +1327,8 @@ class Scheduler(
                 ),
                 http_worker_ipc=recv_req.http_worker_ipc,
                 dllm_config=self.dllm_config,
+                enable_soft_thinking=self.enable_soft_thinking and recv_req.sampling_params.enable_soft_thinking,
+                max_topk=self.max_topk,
             )
             req.tokenizer = self.tokenizer
 
@@ -1874,6 +1884,14 @@ class Scheduler(
             self.spec_algorithm,
             chunked_req=self.chunked_req,
             dllm_config=self.dllm_config,
+            # ==========
+            # begin of soft thinking
+            # ==========
+            enable_soft_thinking=self.enable_soft_thinking and req.sampling_params.enable_soft_thinking,
+            max_topk=self.max_topk,
+            # ==========
+            # end of soft thinking
+            # ==========
         )
         if self.enable_hierarchical_cache:
             # todo (zhiqiang): disable cuda graph execution if hicache loading triggered

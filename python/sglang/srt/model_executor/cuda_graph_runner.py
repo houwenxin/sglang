@@ -267,6 +267,17 @@ class CudaGraphRunner:
         self.dllm_config = DllmConfig.from_server_args(model_runner.server_args)
         self.is_dllm = self.dllm_config is not None
 
+        # ==========
+        # begin of soft thinking
+        # ==========
+        self.enable_soft_thinking = model_runner.server_args.enable_soft_thinking
+        if self.enable_soft_thinking:
+            self.max_topk = model_runner.server_args.max_topk
+
+        # ==========
+        # end of soft thinking
+        # ==========
+
         # Batch sizes to capture
         self.capture_bs, self.compile_bs = get_batch_sizes_to_capture(model_runner)
         log_info_on_rank0(logger, f"Capture cuda graph bs {self.capture_bs}")
@@ -338,6 +349,14 @@ class CudaGraphRunner:
             encoder_len_fill_value=self.encoder_len_fill_value,
             num_tokens_per_bs=self.num_tokens_per_bs,
             cache_loc_dtype=self._cache_loc_dtype(),
+            # ==========
+            # begin of soft thinking
+            # ==========
+            enable_soft_thinking=self.enable_soft_thinking,
+            max_topk=self.max_topk if self.enable_soft_thinking else None,
+            # ==========
+            # end of soft thinking
+            # ==========
         )
 
         self.tbo_plugin = TboCudaGraphRunnerPlugin()
@@ -543,7 +562,21 @@ class CudaGraphRunner:
         num_tokens = bs * self.num_tokens_per_bs
 
         # Graph inputs
+        # ==========
+        # begin of soft thinking
+        # ==========
+        # Note: We still need to allocate input_ids buffer even in soft thinking mode
+        # because some models might use it for other purposes
         input_ids = buffers.input_ids[:num_tokens]
+        if self.enable_soft_thinking:
+            topk_probs = buffers.topk_probs[:bs]
+            topk_indices = buffers.topk_indices[:bs]
+        else:
+            topk_probs = None
+            topk_indices = None
+        # ==========
+        # end of soft thinking
+        # ==========
         req_pool_indices = buffers.req_pool_indices[:bs]
         seq_lens = buffers.seq_lens[:bs]
         seq_lens_cpu = buffers.seq_lens_cpu[:bs]
@@ -599,10 +632,18 @@ class CudaGraphRunner:
             global_dp_buffer_len = None
 
         spec_info = self.get_spec_info(num_tokens)
-        if self.capture_hidden_mode != CaptureHiddenMode.FULL:
+        # ==========
+        # begin of soft thinking
+        # ==========
+        if self.enable_soft_thinking:
+            self.capture_hidden_mode = CaptureHiddenMode.LAST
+        elif self.capture_hidden_mode != CaptureHiddenMode.FULL:
             self.capture_hidden_mode = (
                 spec_info.capture_hidden_mode if spec_info else CaptureHiddenMode.NULL
             )
+        # ==========
+        # end of soft thinking
+        # ==========
 
         if self.model_runner.server_args.enable_lora:
             # It is safe to capture CUDA graph using empty LoRA id, as the LoRA kernels will always be launched whenever
@@ -645,6 +686,8 @@ class CudaGraphRunner:
             num_token_non_padded=buffers.num_token_non_padded,
             global_forward_mode=self.capture_forward_mode,
             lora_ids=lora_ids,
+            topk_probs=topk_probs,
+            topk_indices=topk_indices,
         )
         self.tbo_plugin.capture_one_batch_size(forward_batch, num_tokens=num_tokens)
 
@@ -822,7 +865,21 @@ class CudaGraphRunner:
             self.replay_prepare(forward_batch, pp_proxy_tensors)
         else:
             # In speculative decoding, these two fields are still needed.
-            self.buffers.input_ids[: self.raw_num_token].copy_(forward_batch.input_ids)
+            # ==========
+            # begin of soft thinking
+            # ==========
+            if self.enable_soft_thinking:
+                self.buffers.topk_probs[:self.raw_bs].copy_(
+                    forward_batch.topk_probs
+                )
+                self.buffers.topk_indices[:self.raw_bs].copy_(
+                    forward_batch.topk_indices
+                )
+            else:
+                self.buffers.input_ids[: self.raw_num_token].copy_(forward_batch.input_ids)
+            # ==========
+            # end of soft thinking
+            # ==========
             self.buffers.positions[: self.raw_num_token].copy_(forward_batch.positions)
 
         # Replay

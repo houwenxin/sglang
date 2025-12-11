@@ -284,6 +284,14 @@ class ModelRunner:
         is_draft_worker: bool = False,
         req_to_token_pool: Optional[ReqToTokenPool] = None,
         token_to_kv_pool_allocator: Optional[BaseTokenToKVPoolAllocator] = None,
+        # ==========
+        # begin of soft thinking
+        # ==========
+        enable_soft_thinking: bool = False,
+        max_topk: Optional[int] = None,
+        # ==========
+        # end of soft thinking
+        # ==========
     ):
         # Parse args
         self.mem_fraction_static = mem_fraction_static
@@ -316,6 +324,15 @@ class ModelRunner:
         self.attention_chunk_size = model_config.attention_chunk_size
         self.forward_pass_id = 0
         self.init_new_workspace = False
+
+        # ==========
+        # begin of soft thinking
+        # ==========
+        self.enable_soft_thinking = enable_soft_thinking
+        self.max_topk = max_topk
+        # ==========
+        # end of soft thinking
+        # ==========
 
         # Apply the rank zero filter to logger
         if server_args.show_time_cost:
@@ -2759,6 +2776,9 @@ class ModelRunner:
 
         self._preprocess_logits(logits_output, forward_batch.sampling_info)
         # Sample the next tokens
+        # ==========
+        # begin of soft thinking
+        # ==========
         next_token_ids = self.sampler(
             logits_output,
             forward_batch.sampling_info,
@@ -2771,7 +2791,11 @@ class ModelRunner:
                 if forward_batch.forward_mode.is_decode()
                 else forward_batch.seq_lens - 1
             ),
+            enable_soft_thinking=self.enable_soft_thinking,
         )
+        # ==========
+        # end of soft thinking
+        # ==========
         return next_token_ids
 
     def compute_logprobs_only(

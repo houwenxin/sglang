@@ -69,6 +69,13 @@ class Sampler(nn.Module):
         top_logprobs_nums: List[int],
         token_ids_logprobs: List[List[int]],
         positions: torch.Tensor,
+        # ==========
+        # begin of soft thinking
+        # ==========
+        enable_soft_thinking: bool = False,
+        # ==========
+        # end of soft thinking
+        # ==========
     ):
         """Run a sampler & compute logprobs and update logits_output accordingly.
 
@@ -89,9 +96,35 @@ class Sampler(nn.Module):
         # Preprocess logits (custom processors and NaN handling)
         logits = self._preprocess_logits(logits, sampling_info)
 
+        # ==========
+        # begin of soft thinking
+        # ==========
+        probs_clone = None
+        # ==========
+        # end of soft thinking
+        # ==========
+
         if sampling_info.is_all_greedy:
             # Use torch.argmax if all requests use greedy sampling
+            # ==========
+            # begin of soft thinking
+            # ==========
+
             batch_next_token_ids = torch.argmax(logits, -1)
+            if enable_soft_thinking and sampling_info.enable_soft_thinking:
+                # Initialize topk_probs and topk_indices for soft thinking
+                max_k = max(1, sampling_info.max_topk if sampling_info.max_topk is not None else 1)
+                logits_output.topk_probs = torch.zeros(logits.shape[0], max_k, dtype=logits.dtype, device=logits.device)
+                logits_output.topk_indices = torch.zeros(logits.shape[0], max_k, dtype=torch.long, device=logits.device)
+                
+                # Set the argmax token with probability 1
+                logits_output.topk_probs[:, 0] = 1
+                logits_output.topk_indices[:, 0] = batch_next_token_ids
+            # ==========
+            # end of soft thinking
+            # ==========
+            else:
+                pass
             if return_logprob:
                 logprobs = torch.nn.functional.log_softmax(logits, dim=-1)
         else:
@@ -132,21 +165,82 @@ class Sampler(nn.Module):
                 )
             else:
                 if get_global_server_args().sampling_backend == "flashinfer":
-                    if sampling_info.need_min_p_sampling:
-                        probs = top_k_renorm_prob(probs, sampling_info.top_ks)
-                        probs = top_p_renorm_prob(probs, sampling_info.top_ps)
-                        batch_next_token_ids = min_p_sampling_from_probs(
-                            probs, sampling_info.min_ps
-                        )
+                    # ==========
+                    # begin of soft thinking
+                    # ==========
+
+                    if enable_soft_thinking and sampling_info.enable_soft_thinking:
+                        # calculate the entropy
+                        entropy = -torch.sum(probs * torch.log(probs.clamp(min=1e-12)), dim=-1)
+                        soft_mask = sampling_info.soft_thinking_modes # Shape (B,)
+                        top_ps = torch.where(soft_mask, sampling_info.top_ps, sampling_info.after_thinking_top_ps)
+                        top_ks = torch.where(soft_mask, sampling_info.top_ks, sampling_info.after_thinking_top_ks)
+                        min_ps = torch.where(soft_mask, sampling_info.min_ps, sampling_info.after_thinking_min_ps)
+                        dirichlet_alphas = sampling_info.dirichlet_alphas
+
+                        # top k top p renorm
+                        probs = top_k_renorm_prob(probs, top_ks)
+                        probs = top_p_renorm_prob(probs, top_ps)
+
+                        # minp renorm
+                        if sampling_info.need_min_p_sampling or sampling_info.need_after_thinking_min_p_sampling: # slow
+                            max_prob = probs.max(dim=-1, keepdim=True).values
+                            min_p_thresholds = max_prob * min_ps.view(-1, 1)
+                            min_p_mask = probs < min_p_thresholds
+                            probs.masked_fill_(min_p_mask, 0.0)
+                            probs = probs / probs.sum(dim=-1, keepdim=True)
+
+                        # # dirichlet noise (not used in paper)
+                        # if not sampling_info.is_all_no_noise: # slow
+                        #     conc = probs[soft_mask] * dirichlet_alphas[soft_mask].view(-1, 1)
+                        #     gamma_dist = torch.distributions.Gamma(conc, torch.ones_like(conc))
+                        #     gamma_samples = gamma_dist.sample()
+                        #     probs_new = gamma_samples / gamma_samples.sum(dim=-1, keepdim=True)
+                        #     probs[soft_mask] = probs_new
+
+                        # max top k
+                        topk_probs, topk_indices = torch.topk(probs, k=sampling_info.max_topk, dim=-1) # slow
+                        topk_probs = topk_probs / (topk_probs.sum(dim=-1, keepdim=True))
+
+                        # after thinking sampling
+                        non_soft_mask = ~soft_mask
+                        if any(non_soft_mask):
+                            sampled_token_ids = torch.multinomial(probs, num_samples=1)
+
+                            # For rows where soft_thinking_modes is False
+                            topk_probs[non_soft_mask] = 0.0
+                            topk_indices[non_soft_mask] = 0
+
+                            # Assign the first element of each row to sampled_token_ids and set it to 1.0 in topk_probs
+                            topk_probs[non_soft_mask, 0] = 1.0
+                            topk_indices[non_soft_mask, 0] = sampled_token_ids[non_soft_mask].view(-1)
+
+                        logits_output.topk_probs = topk_probs
+                        logits_output.topk_indices = topk_indices
+                        logits_output.entropy = entropy
+                        batch_next_token_ids = topk_indices[:, 0].to(torch.int32)
+                    # ==========
+                    # end of soft thinking
+                    # ========== 
                     else:
-                        batch_next_token_ids = top_k_top_p_sampling_from_probs(
-                            probs.contiguous(),
-                            sampling_info.top_ks,
-                            sampling_info.top_ps,
-                            filter_apply_order="joint",
-                            check_nan=self.use_nan_detection,
-                        )
+                        if sampling_info.need_min_p_sampling:
+                            probs = top_k_renorm_prob(probs, sampling_info.top_ks)
+                            probs = top_p_renorm_prob(probs, sampling_info.top_ps)
+                            batch_next_token_ids = min_p_sampling_from_probs(
+                                probs, sampling_info.min_ps
+                            )
+                        else:
+                            # Check Nan will throw exception, only check when crash_on_warnings is True
+                            check_nan = self.use_nan_detection and crash_on_warnings()
+                            batch_next_token_ids = top_k_top_p_sampling_from_probs(
+                                probs,
+                                sampling_info.top_ks,
+                                sampling_info.top_ps,
+                                filter_apply_order="joint",
+                                check_nan=check_nan,
+                            )
                 elif get_global_server_args().sampling_backend == "pytorch":
+                    raise NotImplementedError("Pytorch sampling backend is not implemented")
                     # A slower fallback implementation with torch native operations.
                     batch_next_token_ids = top_k_top_p_min_p_sampling_from_probs_torch(
                         probs,
