@@ -155,6 +155,18 @@ class SchedulerOutputProcessorMixin:
                             .tolist()
                         )
 
+                    # ==========
+                    # begin of soft thinking
+                    # ==========
+                    # Only update topk info for requests that have enable_soft_thinking=True
+                    # because topk_prob/topk_idx are only initialized when enable_soft_thinking=True
+                    logger.warning(f"Req {i} enable_soft_thinking: {req.enable_soft_thinking}")
+                    if self.enable_soft_thinking and req.enable_soft_thinking:
+                        req.update_topk_info(logits_output, i)   
+                    # ==========
+                    # end of soft thinking
+                    # ==========
+
                     if req.grammar is not None:
                         # FIXME: this try-except block is for handling unexpected xgrammar issue.
                         try:
@@ -395,6 +407,16 @@ class SchedulerOutputProcessorMixin:
                     logits_output.hidden_states[i].cpu().clone().tolist()
                 )
 
+            # ==========
+            # begin of soft thinking
+            # ==========
+            # Only update topk info for requests that have enable_soft_thinking=True
+            if self.enable_soft_thinking and req.enable_soft_thinking:
+                req.update_topk_info(logits_output, i)
+            # ==========
+            # end of soft thinking
+            # ==========
+        
             if req.grammar is not None:
                 # FIXME: this try-except block is for handling unexpected xgrammar issue.
                 try:
@@ -757,6 +779,16 @@ class SchedulerOutputProcessorMixin:
         retraction_counts = []
         output_hidden_states = None
 
+        # ==========
+        # begin of soft thinking
+        # ==========
+        # Always initialize soft thinking output lists so they exist regardless of flag
+        output_topk_probs_list = []
+        output_topk_indices_list = []
+        # ==========
+        # end of soft thinking
+        # ==========
+
         queue_times = []
         forward_entry_times = []
         prefill_launch_delays = []
@@ -947,6 +979,16 @@ class SchedulerOutputProcessorMixin:
                         output_hidden_states = []
                     output_hidden_states.append(req.hidden_states)
 
+                # ==========
+                # begin of soft thinking
+                # ==========
+                if self.enable_soft_thinking:
+                    output_topk_probs_list.append(req.get_output_topk_prob_list())
+                    output_topk_indices_list.append(req.get_output_topk_idx_list())
+                # ==========
+                # end of soft thinking
+                # ==========
+
             if (
                 req.finished()
                 and self.attn_tp_rank == 0
@@ -997,6 +1039,14 @@ class SchedulerOutputProcessorMixin:
                     placeholder_tokens_idx=None,
                     placeholder_tokens_val=None,
                     retraction_counts=retraction_counts,
+                    # ==========
+                    # begin of soft thinking
+                    # ==========
+                    output_topk_probs_list=output_topk_probs_list,
+                    output_topk_indices_list=output_topk_indices_list,
+                    # ==========
+                    # end of soft thinking
+                    # ==========
                 )
             )
 

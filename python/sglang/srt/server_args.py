@@ -613,6 +613,13 @@ class ServerArgs:
     # For forward hooks
     forward_hooks: Optional[List[dict[str, Any]]] = None
 
+    # Soft thinking parameters
+    enable_soft_thinking: bool = False
+    think_end_str: str = "</think>"
+    max_topk: int = 30
+    add_noise_dirichlet: bool = False
+    add_noise_gumbel_softmax: bool = False
+
     def __post_init__(self):
         """
         Orchestrates the handling of various server arguments, ensuring proper configuration and validation.
@@ -3836,6 +3843,35 @@ class ServerArgs:
             type=str,
             default=ServerArgs.debug_tensor_dump_inject,
             help="Inject the outputs from jax as the input of every layer.",
+        )
+
+        # Soft thinking parameters
+        parser.add_argument(
+            "--enable-soft-thinking",
+            action="store_true",
+            help="Enable soft thinking mode for enhanced reasoning capabilities.",
+        )
+        parser.add_argument(
+            "--think-end-str",
+            type=str,
+            default=ServerArgs.think_end_str,
+            help="The end token for thinking process (default: </think>).",
+        )
+        parser.add_argument(
+            "--max-topk",
+            type=int,
+            default=ServerArgs.max_topk,
+            help="Maximum top-k value for soft thinking mode (default: 30).",
+        )
+        parser.add_argument(
+            "--add-noise-dirichlet",
+            action="store_true",
+            help="Add Dirichlet noise to the logits during soft thinking.",
+        )
+        parser.add_argument(
+            "--add-noise-gumbel-softmax",
+            action="store_true",
+            help="Add Gumbel Softmax noise to the logits during soft thinking.",
         )
 
         # PD disaggregation

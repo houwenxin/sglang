@@ -29,6 +29,14 @@ class GraphInputBuffers:
     global_num_tokens_for_logprob_gpu: torch.Tensor
     encoder_lens: Optional[torch.Tensor]
     pp_proxy_tensors: Optional[Dict[str, torch.Tensor]]
+    # ==========
+    # begin of soft thinking
+    # ==========
+    topk_probs: Optional[torch.Tensor]
+    topk_indices: Optional[torch.Tensor]
+    # ==========
+    # end of soft thinking
+    # ==========
 
     @classmethod
     def create(
@@ -48,6 +56,14 @@ class GraphInputBuffers:
         encoder_len_fill_value: int,
         num_tokens_per_bs: int,
         cache_loc_dtype: torch.dtype,
+        # ==========
+        # begin of soft thinking
+        # ==========
+        enable_soft_thinking: bool = False,
+        max_topk: Optional[int] = None,
+        # ==========
+        # end of soft thinking
+        # ==========
     ) -> "GraphInputBuffers":
         with torch.device(device):
             input_ids = torch.zeros((max_num_token,), dtype=torch.int64)
@@ -91,6 +107,19 @@ class GraphInputBuffers:
                 global_num_tokens_gpu = torch.zeros((1,), dtype=torch.int32)
                 global_num_tokens_for_logprob_gpu = torch.zeros((1,), dtype=torch.int32)
 
+            # ==========
+            # begin of soft thinking
+            # ==========
+            if enable_soft_thinking and max_topk is not None:
+                topk_probs = torch.zeros((max_bs, max_topk), dtype=dtype)
+                topk_indices = torch.zeros((max_bs, max_topk), dtype=torch.int64)
+            else:
+                topk_probs = None
+                topk_indices = None
+            # ==========
+            # end of soft thinking
+            # ==========
+
         # Keep seq_lens_cpu as a true CPU tensor, like the old implementation.
         seq_lens_cpu = torch.full(
             (max_bs,),
@@ -115,6 +144,14 @@ class GraphInputBuffers:
             global_num_tokens_gpu=global_num_tokens_gpu,
             global_num_tokens_for_logprob_gpu=global_num_tokens_for_logprob_gpu,
             pp_proxy_tensors=pp_proxy_tensors,
+            # ==========
+            # begin of soft thinking
+            # ==========
+            topk_probs=topk_probs,
+            topk_indices=topk_indices,
+            # ==========
+            # end of soft thinking
+            # ==========
         )
 
     def populate_from_forward_batch(
@@ -136,7 +173,17 @@ class GraphInputBuffers:
             self.out_cache_loc.zero_()
 
         # Common inputs
-        self.input_ids[:raw_num_token].copy_(forward_batch.input_ids)
+        # ==========
+        # begin of soft thinking
+        # ==========
+        if self.topk_probs is not None and forward_batch.topk_probs is not None:
+            self.topk_probs[:raw_bs].copy_(forward_batch.topk_probs)
+            self.topk_indices[:raw_bs].copy_(forward_batch.topk_indices)
+        else:
+            self.input_ids[:raw_num_token].copy_(forward_batch.input_ids)
+        # ==========
+        # end of soft thinking
+        # ==========
         self.req_pool_indices[:raw_bs].copy_(forward_batch.req_pool_indices)
         self.seq_lens[:raw_bs].copy_(forward_batch.seq_lens)
         self.out_cache_loc[:raw_num_token].copy_(forward_batch.out_cache_loc)

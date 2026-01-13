@@ -67,6 +67,75 @@ Its core features include:
 - [Frontend Tutorial](https://docs.sglang.io/references/frontend/frontend_tutorial.html)
 - [Contribution Guide](https://docs.sglang.io/developer_guide/contribution_guide.html)
 
+## Soft Thinking (Experimental)
+Soft Thinking is an experimental feature that enhances reasoning capabilities by using soft token representations during the thinking phase. Instead of sampling discrete tokens, it maintains probability distributions over the vocabulary, allowing for more nuanced and exploratory reasoning.
+
+### Server-Side Configuration
+Enable Soft Thinking when launching the server:
+
+```bash
+python -m sglang.launch_server --model-path <your-model> \
+    --enable-soft-thinking \
+    --think-end-str "</think>" \
+    --max-topk 30
+```
+
+**Server Arguments:**
+| Argument | Default | Description |
+|----------|---------|-------------|
+| `--enable-soft-thinking` | `False` | Enable soft thinking mode |
+| `--think-end-str` | `</think>` | The end token marking the end of thinking phase |
+| `--max-topk` | `30` | Maximum top-k value for soft token representations |
+| `--add-noise-dirichlet` | `False` | Add Dirichlet noise to logits during thinking |
+| `--add-noise-gumbel-softmax` | `False` | Add Gumbel Softmax noise to logits during thinking |
+
+### Client-Side (API) Parameters
+When making requests, you can customize soft thinking behavior with these parameters:
+
+```python
+import requests
+
+response = requests.post(
+    "http://localhost:30000/v1/chat/completions",
+    json={
+        "model": "your-model",
+        "messages": [{"role": "user", "content": "Your question"}],
+        "enable_soft_thinking": True,
+        # Sampling params during thinking phase (uses server defaults: temperature, top_p, etc.)
+        # Sampling params after thinking phase:
+        "after_thinking_temperature": 0.7,
+        "after_thinking_top_p": 0.9,
+        "after_thinking_top_k": 50,
+        "after_thinking_min_p": 0.0,
+        # Additional soft thinking params:
+        "dirichlet_alpha": 1.0,
+        "early_stopping_entropy_threshold": 0.0,
+        "early_stopping_length_threshold": 200,
+        "think_end_str": "</think>",
+    }
+)
+```
+
+**API Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `enable_soft_thinking` | `bool` | Enable soft thinking for this request |
+| `after_thinking_temperature` | `float` | Temperature for sampling after thinking phase |
+| `after_thinking_top_p` | `float` | Top-p for sampling after thinking phase |
+| `after_thinking_top_k` | `int` | Top-k for sampling after thinking phase |
+| `after_thinking_min_p` | `float` | Min-p for sampling after thinking phase |
+| `dirichlet_alpha` | `float` | Dirichlet distribution alpha for noise injection |
+| `early_stopping_entropy_threshold` | `float` | Entropy threshold for early stopping thinking |
+| `early_stopping_length_threshold` | `int` | Max tokens before forcing end of thinking phase |
+| `think_end_str` | `str` | Custom end marker for thinking phase |
+
+### How It Works
+1. **Thinking Phase**: Instead of sampling discrete tokens, the model maintains top-k probability distributions as "soft tokens"
+2. **Transition Detection**: When the model generates the `think_end_str` token (e.g., `</think>`), it transitions to the answer phase
+3. **Answer Phase**: Normal discrete token sampling resumes with `after_thinking_*` parameters
+
+This approach allows for more exploratory reasoning during the thinking phase while maintaining coherent outputs in the final answer.
+
 ## Benchmark and Performance
 Learn more in the release blogs: [v0.2 blog](https://lmsys.org/blog/2024-07-25-sglang-llama3/), [v0.3 blog](https://lmsys.org/blog/2024-09-04-sglang-v0-3/), [v0.4 blog](https://lmsys.org/blog/2024-12-04-sglang-v0-4/), [Large-scale expert parallelism](https://lmsys.org/blog/2025-05-05-large-scale-ep/), [GB200 rack-scale parallelism](https://lmsys.org/blog/2025-09-25-gb200-part-2/).
 

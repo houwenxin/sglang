@@ -100,6 +100,14 @@ class ModelConfig:
         model_impl: Union[str, ModelImpl] = ModelImpl.AUTO,
         sampling_defaults: str = "openai",
         quantize_and_serve: bool = False,
+        # ==========
+        # begin of soft thinking
+        # ==========
+        enable_soft_thinking: Optional[bool] = None,
+        max_topk: Optional[int] = None,
+        # ==========
+        # end of soft thinking
+        # ==========
     ) -> None:
         # Parse args
         self.model_path = model_path
@@ -210,6 +218,15 @@ class ModelConfig:
 
         # Cache attributes
         self.hf_eos_token_id = self._get_hf_eos_token_id()
+
+        # ==========
+        # begin of soft thinking
+        # ==========
+        self.enable_soft_thinking = enable_soft_thinking
+        self.max_topk = max_topk
+        # ==========
+        # end of soft thinking
+        # ==========
 
         # multimodal
         self.image_token_id = getattr(

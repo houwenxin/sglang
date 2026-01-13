@@ -29,6 +29,14 @@ class SamplingBatchInfo:
     # Whether all requests use greedy sampling
     is_all_greedy: bool
 
+    # ==========
+    # begin of soft thinking
+    # ==========
+    is_all_no_noise: bool
+    # ==========
+    # end of soft thinking
+    # ==========
+
     # Whether any requests use top_p sampling
     need_top_p_sampling: bool
 
@@ -37,6 +45,7 @@ class SamplingBatchInfo:
 
     # Whether any request needs min_p sampling
     need_min_p_sampling: bool
+    need_after_thinking_min_p_sampling: bool
 
     # Masking tensors for grammar-guided structured outputs
     vocab_size: int
@@ -65,6 +74,25 @@ class SamplingBatchInfo:
 
     # Handle logit bias
     logit_bias: Optional[torch.Tensor] = None
+
+    # ==========
+    # begin of soft thinking
+    # ==========
+
+    enable_soft_thinking: bool = False
+    soft_thinking_modes: Optional[torch.Tensor] = None
+    max_topk: Optional[int] = None
+    # After thinking sampling params
+    after_thinking_temperatures: Optional[torch.Tensor] = None
+    after_thinking_top_ps: Optional[torch.Tensor] = None
+    after_thinking_top_ks: Optional[torch.Tensor] = None
+    after_thinking_min_ps: Optional[torch.Tensor] = None
+    dirichlet_alphas: Optional[torch.Tensor] = None
+    early_stopping_entropy_threshold: Optional[torch.Tensor] = None
+    early_stopping_length_threshold: Optional[torch.Tensor] = None
+    # ==========
+    # end of soft thinking
+    # ==========
 
     @classmethod
     def from_schedule_batch(cls, batch: ScheduleBatch, vocab_size: int):
@@ -96,6 +124,39 @@ class SamplingBatchInfo:
             if enable_deterministic
             else None
         )
+
+        # ==========
+        # begin of soft thinking
+        # ==========
+        after_thinking_temperatures = (
+            torch.tensor(
+                [r.sampling_params.after_thinking_temperature for r in reqs],
+                dtype=torch.float
+            )
+            .view(-1, 1)
+            .to(device, non_blocking=True)
+        )
+        after_thinking_top_ps = torch.tensor(
+            [r.sampling_params.after_thinking_top_p for r in reqs], dtype=torch.float
+        ).to(device, non_blocking=True)
+        after_thinking_top_ks = torch.tensor(
+            [r.sampling_params.after_thinking_top_k for r in reqs], dtype=torch.int32
+        ).to(device, non_blocking=True)
+        after_thinking_min_ps = torch.tensor(
+            [r.sampling_params.after_thinking_min_p for r in reqs], dtype=torch.float
+        ).to(device, non_blocking=True)
+        dirichlet_alphas = torch.tensor(
+            [r.sampling_params.dirichlet_alpha for r in reqs], dtype=torch.float
+        ).to(device, non_blocking=True)
+        early_stopping_entropy_threshold = torch.tensor(
+            [r.sampling_params.early_stopping_entropy_threshold for r in reqs], dtype=torch.float
+        ).to(device, non_blocking=True)
+        early_stopping_length_threshold = torch.tensor(
+            [r.sampling_params.early_stopping_length_threshold for r in reqs], dtype=torch.int32
+        ).to(device, non_blocking=True)
+        # ==========
+        # end of soft thinking
+        # ==========
 
         logit_bias = None
         if any(r.sampling_params.logit_bias is not None for r in reqs):
@@ -155,13 +216,45 @@ class SamplingBatchInfo:
             },
         )
 
+        # ==========
+        # begin of soft thinking
+        # ==========
+        enable_soft_thinking = batch.enable_soft_thinking
+        if enable_soft_thinking:
+            soft_thinking_modes = torch.tensor([req.sampling_params.soft_thinking_mode for req in reqs], dtype=torch.bool).to(device, non_blocking=True)
+            max_topk = batch.max_topk
+        else:
+            soft_thinking_modes = None
+            max_topk = None
+        # ==========
+        # end of soft thinking
+        # ==========
+
         ret = cls(
             temperatures=temperatures,
             top_ps=top_ps,
             top_ks=top_ks,
             min_ps=min_ps,
             sampling_seed=sampling_seed,
+            # ==========
+            # begin of soft thinking
+            # ==========
+            after_thinking_temperatures=after_thinking_temperatures,
+            after_thinking_top_ps=after_thinking_top_ps,
+            after_thinking_top_ks=after_thinking_top_ks,
+            after_thinking_min_ps=after_thinking_min_ps,
+            dirichlet_alphas=dirichlet_alphas,
+            early_stopping_entropy_threshold=early_stopping_entropy_threshold,
+            early_stopping_length_threshold=early_stopping_length_threshold,
             is_all_greedy=all(r.sampling_params.top_k <= 1 for r in reqs),
+            is_all_no_noise=all(r.sampling_params.dirichlet_alpha >= 1.0e6 for r in reqs),
+            need_after_thinking_min_p_sampling=any(r.sampling_params.after_thinking_min_p > 0 for r in reqs),
+            enable_soft_thinking=batch.enable_soft_thinking,
+            soft_thinking_modes=soft_thinking_modes,
+            max_topk=max_topk,
+            # ==========
+            # end of soft thinking
+            # ==========
             need_top_p_sampling=any(r.sampling_params.top_p != 1.0 for r in reqs),
             need_top_k_sampling=any(r.sampling_params.top_k != TOP_K_ALL for r in reqs),
             need_min_p_sampling=any(r.sampling_params.min_p > 0 for r in reqs),
@@ -237,13 +330,24 @@ class SamplingBatchInfo:
         if self.has_custom_logit_processor:
             self._filter_batch_custom_logit_processor(keep_indices, keep_indices_device)
 
-        for item in [
+        filter_list = [
             "temperatures",
             "top_ps",
             "top_ks",
             "min_ps",
             "sampling_seed",
-        ]:
+        ]
+        if self.enable_soft_thinking:
+            filter_list.append("soft_thinking_modes")
+            filter_list.append("after_thinking_temperatures")
+            filter_list.append("after_thinking_top_ps")
+            filter_list.append("after_thinking_top_ks")
+            filter_list.append("after_thinking_min_ps")
+            filter_list.append("dirichlet_alphas")
+            filter_list.append("early_stopping_entropy_threshold")
+            filter_list.append("early_stopping_length_threshold")
+        
+        for item in filter_list:
             value = getattr(self, item, None)
             if value is not None:
                 setattr(self, item, value[keep_indices_device])
@@ -343,22 +447,35 @@ class SamplingBatchInfo:
         # Note: because the __len()__ operator is defined on the temperatures tensor,
         # please make sure any merge operation with len(self) or len(other) is done before
         # the merge operation of the temperatures tensor below.
-        for item in [
+        merge_list = [
             "temperatures",
             "top_ps",
             "top_ks",
             "min_ps",
             "sampling_seed",
-        ]:
+        ]
+        if self.enable_soft_thinking:
+            merge_list.append("soft_thinking_modes")
+            merge_list.append("after_thinking_temperatures")
+            merge_list.append("after_thinking_top_ps")
+            merge_list.append("after_thinking_top_ks")
+            merge_list.append("after_thinking_min_ps")
+            merge_list.append("dirichlet_alphas")
+            merge_list.append("early_stopping_entropy_threshold")
+            merge_list.append("early_stopping_length_threshold")
+
+        for item in merge_list:
             self_val = getattr(self, item, None)
             other_val = getattr(other, item, None)
             if self_val is not None and other_val is not None:
                 setattr(self, item, torch.cat([self_val, other_val]))
 
         self.is_all_greedy &= other.is_all_greedy
+        self.is_all_no_noise |= other.is_all_no_noise
         self.need_top_p_sampling |= other.need_top_p_sampling
         self.need_top_k_sampling |= other.need_top_k_sampling
         self.need_min_p_sampling |= other.need_min_p_sampling
+        self.need_after_thinking_min_p_sampling |= other.need_after_thinking_min_p_sampling
 
     def copy_for_forward(self):
         # Accumulate the penalty into a pre-allocated buffer to get rid of the dependency of `penalizer_orchestrator` later

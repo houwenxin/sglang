@@ -486,6 +486,14 @@ class Req:
         extra_key: Optional[str] = None,
         dimensions: Optional[int] = None,
         http_worker_ipc: Optional[str] = None,
+        # ==========
+        # begin of soft thinking
+        # ==========
+        enable_soft_thinking: bool = False,
+        max_topk: Optional[int] = None,
+        # ==========
+        # end of soft thinking
+        # ==========
     ):
         # Input and output info
         self.rid = rid
@@ -528,6 +536,7 @@ class Req:
                 "__req__": self
             }
         self.sampling_params = sampling_params
+        self.sampling_params.think_end_str_id = None
         self.custom_logit_processor = custom_logit_processor
         self.return_hidden_states = return_hidden_states
 
@@ -656,6 +665,38 @@ class Req:
         self.output_topk_p = None
         self.output_topk_index = None
 
+        # ==========
+        # begin of soft thinking
+        # ==========
+        self.enable_soft_thinking = enable_soft_thinking
+        # Always initialize soft_thinking_mode for all requests
+        self.sampling_params.post_init_soft_thinking_mode(enable_soft_thinking)
+        
+        if self.enable_soft_thinking:
+            # 正确初始化方式
+            self.topk_prob = torch.empty(
+                max_topk,  # 注意：直接传尺寸数字，不要用元组
+                dtype=torch.bfloat16,
+                device=torch.device('cuda:0')  # 明确指定设备索引
+            ).fill_(float('nan'))
+
+            self.topk_idx = torch.full(
+                (max_topk,),  # full()可以接受元组
+                -1,
+                dtype=torch.int64,
+                device=torch.device('cuda:0')
+            )
+            # NOTE: 输入的部分暂时不进行保留。 shape: [output_len, K]
+            self.output_topk_prob_list = []
+            self.output_topk_idx_list = []
+            self.output_topk_prob_list_tmp = []
+            self.output_topk_idx_list_tmp = []
+            # track consecutive low entropy steps for early stopping
+            self.low_entropy_steps = 0
+        # ==========
+        # end of soft thinking
+        # ==========
+
         # Embedding (return values)
         self.embedding = None
 
@@ -781,6 +822,74 @@ class Req:
     def finished(self) -> bool:
         # Whether request reached finished condition
         return self.finished_reason is not None
+
+    # ==========
+    # begin of soft thinking
+    # ==========
+    def update_topk_info(self, logits_output, index):
+        # 更新 topk 信息
+        self.topk_prob = logits_output.topk_probs[index]
+        self.topk_idx = logits_output.topk_indices[index]
+        self.entropy = logits_output.entropy[index] if logits_output.entropy is not None else None
+        # last_token_id = self.output_ids[-1]
+
+        if self.sampling_params.soft_thinking_mode:
+            if self.sampling_params.think_end_str_id is None and self.sampling_params.think_end_str is not None:
+                # Ensure think_end_str is a string before encoding
+                if isinstance(self.sampling_params.think_end_str, str):
+                    self.sampling_params.think_end_str_id = self.tokenizer.encode(self.sampling_params.think_end_str, add_special_tokens=False)[-1]
+            logger.warning(f"early_stopping_entropy_threshold: {self.sampling_params.early_stopping_entropy_threshold}, early_stopping_length_threshold: {self.sampling_params.early_stopping_length_threshold}")
+            logger.warning(f"think_end_str_id: {self.sampling_params.think_end_str_id}, think_end_str: {self.sampling_params.think_end_str}")
+            # early stopping: replace with think_end_str_id if entropy remains low
+            if self.sampling_params.think_end_str_id is not None and self.sampling_params.early_stopping_entropy_threshold > 0:
+                if self.entropy is not None and self.entropy < self.sampling_params.early_stopping_entropy_threshold:
+                    self.low_entropy_steps += 1
+                else:
+                    self.low_entropy_steps = 0
+                if self.low_entropy_steps >= self.sampling_params.early_stopping_length_threshold:
+                    print(f"Early stopping triggered", flush=True)
+                    # trigger early stop, emit think_end_str token
+                    self.output_ids[-1] = self.sampling_params.think_end_str_id
+                    self.topk_prob[1:].fill_(0)
+                    self.topk_idx[1:].fill_(0)
+                    self.topk_prob[0] = 1.0
+                    self.topk_idx[0] = self.sampling_params.think_end_str_id
+
+            logger.warning(f"Soft thinking mode active. Output token id: {self.output_ids[-1]}")
+            if self.sampling_params.think_end_str_id is not None and self.sampling_params.think_end_str_id == self.output_ids[-1]:
+                logger.warning("Think end string id generated, exiting soft thinking mode.")
+                # 退出 soft thinking 模式并将 topk 设置为 one-hot
+                self.sampling_params.soft_thinking_mode = False
+                # 一键清零再设置 head
+                self.topk_prob[1:].fill_(0)
+                self.topk_idx[1:].fill_(0)
+                self.topk_prob[0] = 1.0
+                self.topk_idx[0] = self.sampling_params.think_end_str_id
+        else:
+            # 普通模式下只需 in-place 清零 tail，head 保持 logits 输出
+            self.topk_prob[1:].fill_(0)
+            self.topk_idx[1:].fill_(0)
+            self.topk_prob[0] = 1.0
+
+        # 仅在未完成时记录 topk 信息
+        if not self.finished() and self.enable_soft_thinking:
+            self.output_topk_prob_list_tmp.append(self.topk_prob)
+            self.output_topk_idx_list_tmp.append(self.topk_idx)
+
+    def get_output_topk_prob_list(self):
+        if self.enable_soft_thinking and self.output_topk_prob_list_tmp:
+            self.output_topk_prob_list.extend(torch.stack(self.output_topk_prob_list_tmp, dim=0).cpu().tolist())
+            self.output_topk_prob_list_tmp = []
+        return self.output_topk_prob_list if self.enable_soft_thinking else []
+
+    def get_output_topk_idx_list(self):
+        if self.enable_soft_thinking and self.output_topk_idx_list_tmp:
+            self.output_topk_idx_list.extend(torch.stack(self.output_topk_idx_list_tmp, dim=0).cpu().tolist())
+            self.output_topk_idx_list_tmp = []
+        return self.output_topk_idx_list if self.enable_soft_thinking else []
+    # ==========
+    # end of soft thinking
+    # ==========
 
     def is_dllm(self):
         return self.dllm_config is not None
@@ -1191,6 +1300,17 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     # Diffusion LLM
     dllm_config: Optional[DllmConfig] = None
 
+    # ==========
+    # begin of soft thinking
+    # ==========
+    enable_soft_thinking: bool = None
+    max_topk: Optional[int] = None
+    topk_probs: Optional[torch.Tensor] = None
+    topk_indices: Optional[torch.Tensor] = None
+    # ==========
+    # end of soft thinking
+    # ==========
+
     @classmethod
     def init_new(
         cls,
@@ -1203,6 +1323,14 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         spec_algorithm: SpeculativeAlgorithm,
         chunked_req: Optional[Req] = None,
         dllm_config: Optional[DllmConfig] = None,
+        # ==========
+        # begin of soft thinking
+        # ==========
+        enable_soft_thinking: bool = False,
+        max_topk: Optional[int] = None,
+        # ==========
+        # end of soft thinking
+        # ==========
     ):
         return_logprob = any(req.return_logprob for req in reqs)
 
@@ -1232,6 +1360,14 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             is_prefill_only=all(req.is_prefill_only for req in reqs),
             chunked_req=chunked_req,
             dllm_config=dllm_config,
+            # ==========
+            # begin of soft thinking
+            # ==========
+            enable_soft_thinking=enable_soft_thinking,
+            max_topk=max_topk,
+            # ==========
+            # end of soft thinking
+            # ==========
         )
 
     def batch_size(self):
@@ -1923,6 +2059,21 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             seq_lens_cpu_cache if seq_lens_cpu_cache is not None else self.seq_lens_cpu
         )
 
+        # ==========
+        # begin of soft thinking
+        # ==========
+        topk_probs = None
+        topk_indices = None
+        if self.model_config.enable_soft_thinking:
+            if self.enable_overlap or self.forward_mode.is_decode():
+                topk_probs = torch.stack([req.topk_prob for req in self.reqs])
+                topk_indices = torch.stack([req.topk_idx for req in self.reqs])
+
+        capture_hidden_mode = self._get_capture_hidden_mode()
+        # ==========
+        # end of soft thinking
+        # ==========
+
         return ModelWorkerBatch(
             forward_mode=self.forward_mode,
             input_ids=self.input_ids,
@@ -1957,18 +2108,16 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             spec_algorithm=self.spec_algorithm,
             spec_info=self.spec_info,
             hicache_consumer_index=self.hicache_consumer_index,
-            capture_hidden_mode=(
-                CaptureHiddenMode.FULL
-                if self.return_hidden_states
-                else (
-                    getattr(
-                        self.spec_info, "capture_hidden_mode", CaptureHiddenMode.NULL
-                    )
-                    if self.spec_info
-                    else CaptureHiddenMode.NULL
-                )
-            ),
+            capture_hidden_mode=capture_hidden_mode,
             extend_input_logprob_token_ids=self.extend_input_logprob_token_ids,
+            # ==========
+            # begin of soft thinking
+            # ==========
+            topk_probs=topk_probs,
+            topk_indices=topk_indices,
+            # ==========
+            # end of soft thinking
+            # ==========
             is_prefill_only=self.is_prefill_only,
             dimensions=self.dimensions,
             dllm_block_offsets=[req.dllm_block_offset for req in self.reqs],
@@ -1997,6 +2146,24 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             seq_lens_cpu=self.seq_lens_cpu,
             enable_overlap=self.enable_overlap,
         )
+
+    # ==========
+    # begin of soft thinking
+    # ==========
+    def _get_capture_hidden_mode(self):
+        if self.enable_soft_thinking:
+            if self.spec_info is not None:
+                self.spec_info.capture_hidden_mode = CaptureHiddenMode.LAST
+            return CaptureHiddenMode.LAST
+        elif self.return_hidden_states:
+            return CaptureHiddenMode.FULL
+        elif self.spec_info:
+            return getattr(self.spec_info, "capture_hidden_mode", CaptureHiddenMode.NULL)
+        else:
+            return CaptureHiddenMode.NULL
+    # ==========
+    # end of soft thinking
+    # ==========
 
     def _is_available_size_sufficient(self, num_tokens: int) -> bool:
         if self.is_hybrid_swa:
@@ -2097,3 +2264,15 @@ class ModelWorkerBatch:
     # FIXME(lsyin): remove this after fully overlap grammar
     reqs: Optional[List[Req]] = None
     has_grammar: bool = False
+
+    # ==========
+    # begin of soft thinking
+    # ==========
+    # For soft thinking mode
+    enable_soft_thinking: bool = None
+    max_topk: Optional[int] = None
+    topk_probs: Optional[torch.Tensor] = None
+    topk_indices: Optional[torch.Tensor] = None
+    # ==========
+    # end of soft thinking
+    # ==========

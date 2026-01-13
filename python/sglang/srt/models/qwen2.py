@@ -322,6 +322,14 @@ class Qwen2Model(nn.Module):
 
         # For EAGLE3 support
         self.layers_to_capture = []
+        
+        # ==========
+        # begin of soft thinking
+        # ==========
+        self.tp_size = get_tensor_model_parallel_world_size()
+        # ==========
+        # end of soft thinking
+        # ==========
 
     def get_input_embedding(self, input_ids: torch.Tensor) -> torch.Tensor:
         if hasattr(self.config, "scale_emb"):
@@ -342,10 +350,25 @@ class Qwen2Model(nn.Module):
     ) -> Union[torch.Tensor, PPProxyTensors]:
 
         if self.pp_group.is_first_rank:
-            if input_embeds is None:
+            # ==========
+            # begin of soft thinking
+            # ==========
+            if forward_batch.topk_probs is not None and forward_batch.topk_indices is not None:
+                if self.tp_size > 1:
+                    hidden_states = self.embed_tokens.weighted_forward_tp(
+                        forward_batch.topk_probs, forward_batch.topk_indices
+                    )
+                else:
+                    hidden_states = self.embed_tokens.weighted_forward(
+                        forward_batch.topk_probs, forward_batch.topk_indices
+                    )  
+            elif input_embeds is None:
                 hidden_states = self.embed_tokens(input_ids)
             else:
                 hidden_states = input_embeds
+            # ==========
+            # end of soft thinking
+            # ==========
             residual = None
         else:
             assert pp_proxy_tensors is not None

@@ -381,6 +381,15 @@ class ForwardBatch:
     # For matryoshka embeddings
     dimensions: Optional[list[int]] = None
 
+    # ==========
+    # begin of soft thinking
+    # ==========
+    topk_probs: Optional[torch.Tensor] = None
+    topk_indices: Optional[torch.Tensor] = None
+    # ==========
+    # end of soft thinking
+    # ==========
+
     # Record the split metadata of the sequence number of NSA context parallels.
     nsa_cp_metadata: Optional[NSAContextParallelMetadata] = None
 
@@ -424,6 +433,14 @@ class ForwardBatch:
             token_type_ids=batch.token_type_ids,
             tbo_split_seq_index=batch.tbo_split_seq_index,
             dimensions=batch.dimensions,
+            # ==========
+            # begin of soft thinking
+            # ==========
+            topk_probs=batch.topk_probs,
+            topk_indices=batch.topk_indices,
+            # ==========
+            # end of soft thinking
+            # ==========
         )
         device = model_runner.device
 

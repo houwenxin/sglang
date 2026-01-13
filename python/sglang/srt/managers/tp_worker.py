@@ -261,6 +261,14 @@ class TpModelWorker(BaseTpWorker):
             is_draft_worker=is_draft_worker,
             req_to_token_pool=req_to_token_pool,
             token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+            # ==========
+            # begin of soft thinking
+            # ==========
+            enable_soft_thinking=server_args.enable_soft_thinking,
+            max_topk=server_args.max_topk,
+            # ==========
+            # end of soft thinking
+            # ==========
         )
         if server_args.skip_tokenizer_init:
             self.tokenizer = self.processor = None

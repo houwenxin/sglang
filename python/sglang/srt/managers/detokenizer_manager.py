@@ -294,6 +294,14 @@ class DetokenizerManager(MultiHttpWorkerDetokenizerMixin):
             placeholder_tokens_val=None,
             retraction_counts=recv_obj.retraction_counts,
             token_steps=recv_obj.token_steps,
+            # ==========
+            # begin of soft thinking
+            # ==========
+            output_topk_probs_list=recv_obj.output_topk_probs_list,
+            output_topk_indices_list=recv_obj.output_topk_indices_list,
+            # ==========
+            # end of soft thinking
+            # ==========
             queue_time=recv_obj.queue_time,
             forward_entry_time=recv_obj.forward_entry_time,
             prefill_launch_delay=recv_obj.prefill_launch_delay,

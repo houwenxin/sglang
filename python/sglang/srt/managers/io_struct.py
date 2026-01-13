@@ -953,6 +953,16 @@ class BatchTokenIDOutput(
     # The trainer step id. Used to know which step's weights are used for sampling.
     token_steps: List[List[int]] = None
 
+    # ==========
+    # begin of soft thinking
+    # ==========
+    # Soft thinking
+    output_topk_probs_list: List[List[List[float]]] = None
+    output_topk_indices_list: List[List[List[int]]] = None
+    # ==========
+    # end of soft thinking
+    # ==========
+
 
 @dataclass
 class BatchMultimodalDecodeReq(BaseBatchReq):
@@ -1031,6 +1041,15 @@ class BatchStrOutput(
 
     # The trainer step id. Used to know which step's weights are used for sampling.
     token_steps: List[List[int]] = None
+
+    # ==========
+    # begin of soft thinking
+    # ==========
+    output_topk_probs_list: List[List[List[float]]] = None
+    output_topk_indices_list: List[List[List[int]]] = None
+    # ==========
+    # end of soft thinking
+    # ==========
 
 
 @dataclass
